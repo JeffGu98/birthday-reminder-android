@@ -39,6 +39,7 @@ public final class HomeCards {
         Set<Integer> advanceDays();
         void updateAdvanceDays(Set<Integer> days);
         void chooseReminderTime();
+        void testReminderIn5Seconds();
         void openAppSettings();
     }
 
@@ -155,6 +156,10 @@ public final class HomeCards {
         settingsParams.leftMargin = Views.dp(context, 10);
         actions.addView(settings, settingsParams);
         card.addView(actions);
+
+        Button testAlarm = Views.compactButton(context, "5 秒后测试提醒");
+        testAlarm.setOnClickListener(view -> listener.testReminderIn5Seconds());
+        card.addView(testAlarm, Views.marginParams(context, 0, 8, 0, 0));
 
         TextView hint = Views.text(context,
                 "若提醒经常不准时，请在系统设置中允许本应用自启动，并不要限制后台运行。",

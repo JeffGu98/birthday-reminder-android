@@ -43,6 +43,43 @@ public final class NotificationHelper {
         show(context, person, kind, 0);
     }
 
+    public static void showTest(Context context) {
+        createChannel(context);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                context,
+                9001,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(context, CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(context)
+                    .setPriority(Notification.PRIORITY_HIGH)
+                    .setDefaults(Notification.DEFAULT_ALL);
+        }
+        Notification notification = builder
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(context.getColor(R.color.primary))
+                .setContentTitle("生日提醒测试成功 🎉")
+                .setContentText("精确闹钟与通知链路工作正常。")
+                .setStyle(new Notification.BigTextStyle().bigText("精确闹钟与通知链路工作正常，生日当天将按设定时刻准点提醒。"))
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_REMINDER)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .build();
+        context.getSystemService(NotificationManager.class).notify(9001, notification);
+    }
+
     public static void show(Context context, BirthdayPerson person, String kind, int daysBefore) {
         createChannel(context);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU

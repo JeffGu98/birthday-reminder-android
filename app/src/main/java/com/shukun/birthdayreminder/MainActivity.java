@@ -60,9 +60,11 @@ import com.shukun.birthdayreminder.util.SolarDate;
 import com.shukun.birthdayreminder.util.SolarDateRules;
 import com.shukun.birthdayreminder.util.ZodiacSign;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -107,9 +109,10 @@ public final class MainActivity extends Activity {
             ReminderPreferences.setAdvanceDays(MainActivity.this, days);
             refreshHeaderAndAlerts();
             refreshFooter();
-            runInBackground(scheduler::rescheduleAll);
+            rescheduleAndNotifyNext("已更新提前提醒");
         }
         @Override public void chooseReminderTime() { MainActivity.this.chooseReminderTime(); }
+        @Override public void testReminderIn5Seconds() { MainActivity.this.testReminderIn5Seconds(); }
         @Override public void openAppSettings() { MainActivity.this.openAppSettings(); }
     };
 
@@ -979,13 +982,20 @@ public final class MainActivity extends Activity {
                             lunarCheck.isChecked()
                     );
                     repository.upsert(person);
-                    runInBackground(() -> scheduler.schedulePerson(person));
                     dialog.dismiss();
                     refreshAll();
-                    Toast.makeText(this,
-                            (editing ? "已更新，农历" : "已换算为农历")
-                                    + lunarService.format(lunarDate, false),
-                            Toast.LENGTH_LONG).show();
+                    String prefix = (editing ? "已更新，农历" : "已换算为农历")
+                            + lunarService.format(lunarDate, false);
+                    runInBackground(() -> {
+                        long nextAt = scheduler.schedulePerson(person);
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            String msg = nextAt > 0
+                                    ? prefix + "\n下次闹钟：" + formatAlarmTimestamp(nextAt)
+                                    : prefix;
+                            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                        });
+                    });
                     if (!editing) requestNotificationPermission();
                 }));
         dialog.show();
@@ -1134,9 +1144,35 @@ public final class MainActivity extends Activity {
             ReminderPreferences.set(this, selected);
             refreshAll();
             refreshSettingsDialogIfOpen();
-            runInBackground(scheduler::rescheduleAll);
-            Toast.makeText(this, "已改为每天 " + selected.format() + " 提醒", Toast.LENGTH_SHORT).show();
+            rescheduleAndNotifyNext("已改为每天 " + selected.format() + " 提醒");
         }, current.hour, current.minute, is24Hour).show();
+    }
+
+    private void testReminderIn5Seconds() {
+        if (!hasNotificationPermission()) {
+            Toast.makeText(this, "请先授予通知权限再测试", Toast.LENGTH_LONG).show();
+            requestNotificationPermission();
+            return;
+        }
+        runInBackground(() -> scheduler.scheduleTestReminder(5));
+        Toast.makeText(this, "已安排 5 秒后测试提醒，可切后台或锁屏等待", Toast.LENGTH_LONG).show();
+    }
+
+    private void rescheduleAndNotifyNext(String prefix) {
+        runInBackground(() -> {
+            long nextAt = scheduler.rescheduleAll();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                String msg = nextAt > 0
+                        ? prefix + "\n最近闹钟：" + formatAlarmTimestamp(nextAt)
+                        : prefix;
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private String formatAlarmTimestamp(long millis) {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(millis));
     }
 
     private void openAppSettings() {
@@ -1174,6 +1210,6 @@ public final class MainActivity extends Activity {
     }
 
     private void runInBackground(Runnable runnable) {
-        new Thread(runnable, "birthday-scheduler").start();
+        ReminderScheduler.executeSerial(runnable);
     }
 }
