@@ -47,12 +47,19 @@ public final class LunarCalendarService {
     }
 
     public SolarDate nextLunarBirthday(LunarDate birthday, long nowMillis, int hour, int minute) {
+        return nextLunarBirthdayForAdvance(birthday, nowMillis, 0, hour, minute);
+    }
+
+    public SolarDate nextLunarBirthdayForAdvance(LunarDate birthday, long nowMillis,
+                                                 int daysBefore, int hour, int minute) {
         java.util.Calendar now = java.util.Calendar.getInstance();
         now.setTimeInMillis(nowMillis);
         int startYear = now.get(java.util.Calendar.YEAR);
         for (int year = startYear; year <= startYear + 3; year++) {
             SolarDate candidate = occurrenceInGregorianYear(birthday, year);
-            if (candidate != null && candidate.atLocalTimeMillis(hour, minute) > nowMillis) {
+            if (candidate == null) continue;
+            SolarDate triggerDay = daysBefore > 0 ? candidate.plusDays(-daysBefore) : candidate;
+            if (triggerDay.atLocalTimeMillis(hour, minute) > nowMillis) {
                 return candidate;
             }
         }

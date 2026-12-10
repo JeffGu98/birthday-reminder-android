@@ -14,8 +14,8 @@ android {
         applicationId = "com.shukun.birthdayreminder"
         minSdk = 24
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.7.0"
+        versionCode = 14
+        versionName = "1.8.0"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
     }

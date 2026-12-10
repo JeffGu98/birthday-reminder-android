@@ -24,11 +24,17 @@ public final class SolarDateRules {
 
     public static SolarDate nextBirthday(int birthMonth, int birthDay, long nowMillis,
                                          int hour, int minute) {
+        return nextBirthdayForAdvance(birthMonth, birthDay, nowMillis, 0, hour, minute);
+    }
+
+    public static SolarDate nextBirthdayForAdvance(int birthMonth, int birthDay, long nowMillis,
+                                                   int daysBefore, int hour, int minute) {
         Calendar now = Calendar.getInstance();
         now.setTimeInMillis(nowMillis);
         int year = now.get(Calendar.YEAR);
         SolarDate candidate = birthdayInYear(year, birthMonth, birthDay);
-        if (candidate.atLocalTimeMillis(hour, minute) <= nowMillis) {
+        SolarDate triggerDay = daysBefore > 0 ? candidate.plusDays(-daysBefore) : candidate;
+        if (triggerDay.atLocalTimeMillis(hour, minute) <= nowMillis) {
             candidate = birthdayInYear(year + 1, birthMonth, birthDay);
         }
         return candidate;

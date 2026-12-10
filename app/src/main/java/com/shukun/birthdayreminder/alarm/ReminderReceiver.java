@@ -13,12 +13,13 @@ public final class ReminderReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         String personId = intent.getStringExtra(ReminderScheduler.EXTRA_PERSON_ID);
         String kind = intent.getStringExtra(ReminderScheduler.EXTRA_KIND);
+        int daysBefore = intent.getIntExtra(ReminderScheduler.EXTRA_DAYS_BEFORE, 0);
         if (personId == null || kind == null) return;
 
         BirthdayPerson person = new BirthdayRepository(context).findById(personId);
         if (person == null || !person.enabled) return;
 
-        NotificationHelper.show(context, person, kind);
+        NotificationHelper.show(context, person, kind, daysBefore);
         // The fired one-shot alarm is replaced with next year's occurrence.
         PendingResult pendingResult = goAsync();
         new Thread(() -> {

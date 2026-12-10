@@ -31,15 +31,19 @@ public final class BirthdayBackupService {
         public final int birthDay;
         public final String note;
         public final boolean enabled;
+        public final boolean solarEnabled;
+        public final boolean lunarEnabled;
 
         BackupPerson(String name, int birthYear, int birthMonth, int birthDay,
-                     String note, boolean enabled) {
+                     String note, boolean enabled, boolean solarEnabled, boolean lunarEnabled) {
             this.name = name;
             this.birthYear = birthYear;
             this.birthMonth = birthMonth;
             this.birthDay = birthDay;
             this.note = note;
             this.enabled = enabled;
+            this.solarEnabled = solarEnabled || !lunarEnabled;
+            this.lunarEnabled = lunarEnabled;
         }
     }
 
@@ -83,6 +87,8 @@ public final class BirthdayBackupService {
             item.put("birthDay", person.birthDay);
             item.put("note", person.note);
             item.put("enabled", person.enabled);
+            item.put("solarEnabled", person.solarEnabled);
+            item.put("lunarEnabled", person.lunarEnabled);
             array.put(item);
         }
         root.put("people", array);
@@ -110,7 +116,10 @@ public final class BirthdayBackupService {
             String note = item.optString("note", "");
             validate(name, year, month, day, note);
             result.add(new BackupPerson(
-                    name, year, month, day, note, item.optBoolean("enabled", true)));
+                    name, year, month, day, note,
+                    item.optBoolean("enabled", true),
+                    item.optBoolean("solarEnabled", true),
+                    item.optBoolean("lunarEnabled", true)));
         }
         return result;
     }

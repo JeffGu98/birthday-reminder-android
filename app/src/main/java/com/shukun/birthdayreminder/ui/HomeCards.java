@@ -9,6 +9,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -18,7 +19,11 @@ import com.shukun.birthdayreminder.R;
 import com.shukun.birthdayreminder.update.UpdateInstallerActivity;
 import com.shukun.birthdayreminder.update.UpdateManager;
 import com.shukun.birthdayreminder.update.UpdatePreferences;
+import com.shukun.birthdayreminder.util.AdvanceReminderDays;
 import com.shukun.birthdayreminder.util.ReminderTime;
+
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 public final class HomeCards {
     public interface Listener {
@@ -31,6 +36,8 @@ public final class HomeCards {
         void checkForUpdates(Button button);
         void renderHome();
         ReminderTime reminderTime();
+        Set<Integer> advanceDays();
+        void updateAdvanceDays(Set<Integer> days);
         void chooseReminderTime();
         void openAppSettings();
     }
@@ -69,39 +76,71 @@ public final class HomeCards {
         body.setLineSpacing(0, 1.15f);
         card.addView(body, Views.marginParams(context, 0, 5, 0, ready ? 0 : 8));
 
+        LinearLayout actions = new LinearLayout(context);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
         if (!notificationReady) {
             Button button = Views.compactButton(context, "允许通知");
             button.setOnClickListener(view -> listener.requestNotificationPermission());
-            card.addView(button, Views.wrapParams(Gravity.START));
+            actions.addView(button);
         }
         if (!exactReady) {
             Button button = Views.compactButton(context, "允许精确提醒");
             button.setOnClickListener(view -> listener.openExactAlarmSettings());
-            card.addView(button, Views.wrapParams(Gravity.START));
+            LinearLayout.LayoutParams params = Views.wrapParams(Gravity.START);
+            if (!notificationReady) params.leftMargin = Views.dp(context, 8);
+            actions.addView(button, params);
+        }
+        if (actions.getChildCount() > 0) {
+            card.addView(actions);
         }
         return card;
     }
 
     public static View reminderTimeCard(Context context, Listener listener) {
         ReminderTime time = listener.reminderTime();
+        Set<Integer> selectedAdvance = new LinkedHashSet<>(listener.advanceDays());
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(Views.dp(context, 16), Views.dp(context, 14), Views.dp(context, 16), Views.dp(context, 14));
         card.setBackgroundResource(R.drawable.bg_card);
 
-        card.addView(Views.text(context, "提醒时间", 15, context.getColor(R.color.text_primary), Typeface.BOLD));
+        card.addView(Views.text(context, "提醒时间与提前提醒", 15, context.getColor(R.color.text_primary), Typeface.BOLD));
 
         TextView clock = Views.text(context, time.format(), 28, context.getColor(R.color.primary), Typeface.BOLD);
         clock.setContentDescription("当前提醒时间 " + time.format() + "，点击修改");
         card.addView(clock, Views.marginParams(context, 0, 6, 0, 4));
 
-        String detail = "公历和农历生日当天，都会在此时弹出通知。";
+        String detail = "生日当天及勾选的提前日期，都会在此时弹出通知。";
         if (time.isEarlyMorning()) {
-            detail += "凌晨的提醒容易被睡过，建议改到白天。";
+            detail += "凌晨提醒容易被睡过，建议改到白天。";
         }
         TextView body = Views.text(context, detail, 13, context.getColor(R.color.text_secondary), Typeface.NORMAL);
         body.setLineSpacing(0, 1.15f);
         card.addView(body, Views.marginParams(context, 0, 0, 0, 8));
+
+        // Advance reminder checkboxes (1 day, 3 days, 7 days before)
+        TextView advLabel = Views.text(context, "提前提醒（生日当天始终开启）", 13,
+                context.getColor(R.color.text_primary), Typeface.BOLD);
+        card.addView(advLabel, Views.marginParams(context, 0, 4, 0, 4));
+
+        LinearLayout advRow = new LinearLayout(context);
+        advRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int days : AdvanceReminderDays.SUPPORTED_ADVANCE) {
+            CheckBox cb = new CheckBox(context);
+            cb.setText("提前" + days + "天");
+            cb.setTextSize(13);
+            cb.setTextColor(context.getColor(R.color.text_primary));
+            cb.setChecked(selectedAdvance.contains(days));
+            cb.setOnCheckedChangeListener((btn, checked) -> {
+                if (checked) selectedAdvance.add(days);
+                else selectedAdvance.remove(days);
+                listener.updateAdvanceDays(new LinkedHashSet<>(selectedAdvance));
+            });
+            LinearLayout.LayoutParams lp = Views.wrapParams(Gravity.CENTER_VERTICAL);
+            lp.rightMargin = Views.dp(context, 6);
+            advRow.addView(cb, lp);
+        }
+        card.addView(advRow, Views.marginParams(context, 0, 0, 0, 10));
 
         LinearLayout actions = new LinearLayout(context);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -144,12 +183,6 @@ public final class HomeCards {
         autoDownload.setText("发现新版后自动下载");
         autoDownload.setTextColor(context.getColor(R.color.text_primary));
         autoDownload.setChecked(UpdatePreferences.autoDownload(appContext));
-        autoDownload.setOnCheckedChangeListener((button, checked) -> {
-            UpdatePreferences.setAutoDownload(appContext, checked);
-            listener.renderHome();
-        });
-        card.addView(autoDownload);
-
         Switch wifiOnly = new Switch(context);
         wifiOnly.setText("仅在 Wi-Fi 下自动下载");
         wifiOnly.setTextColor(context.getColor(R.color.text_primary));
@@ -157,6 +190,12 @@ public final class HomeCards {
         wifiOnly.setEnabled(UpdatePreferences.autoDownload(appContext));
         wifiOnly.setOnCheckedChangeListener((button, checked) ->
                 UpdatePreferences.setWifiOnly(appContext, checked));
+
+        autoDownload.setOnCheckedChangeListener((button, checked) -> {
+            UpdatePreferences.setAutoDownload(appContext, checked);
+            wifiOnly.setEnabled(checked);
+        });
+        card.addView(autoDownload);
         card.addView(wifiOnly);
 
         Button action = Views.compactButton(context, "立即检查更新");

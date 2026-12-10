@@ -3,18 +3,22 @@ package com.shukun.birthdayreminder;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.app.NotificationManager;
 import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -22,8 +26,10 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.DatePicker;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -38,24 +44,28 @@ import com.shukun.birthdayreminder.lunar.LunarCalendarService;
 import com.shukun.birthdayreminder.lunar.LunarDate;
 import com.shukun.birthdayreminder.model.BirthdayPerson;
 import com.shukun.birthdayreminder.notify.NotificationHelper;
-import com.shukun.birthdayreminder.util.SolarDate;
-import com.shukun.birthdayreminder.util.SolarDateRules;
-import com.shukun.birthdayreminder.util.NoteText;
-import com.shukun.birthdayreminder.util.ReminderTime;
-import com.shukun.birthdayreminder.util.ZodiacSign;
 import com.shukun.birthdayreminder.ui.HomeCards;
 import com.shukun.birthdayreminder.ui.Views;
 import com.shukun.birthdayreminder.update.UpdateInfo;
+import com.shukun.birthdayreminder.update.UpdateInstallerActivity;
 import com.shukun.birthdayreminder.update.UpdateManager;
 import com.shukun.birthdayreminder.update.UpdateNotificationHelper;
 import com.shukun.birthdayreminder.update.UpdatePreferences;
 import com.shukun.birthdayreminder.update.UpdateScheduler;
+import com.shukun.birthdayreminder.util.AdvanceReminderDays;
+import com.shukun.birthdayreminder.util.BirthdayInfo;
+import com.shukun.birthdayreminder.util.NoteText;
+import com.shukun.birthdayreminder.util.ReminderTime;
+import com.shukun.birthdayreminder.util.SolarDate;
+import com.shukun.birthdayreminder.util.SolarDateRules;
+import com.shukun.birthdayreminder.util.ZodiacSign;
 
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
@@ -67,8 +77,21 @@ public final class MainActivity extends Activity {
     private BirthdayBackupService backupService;
     private ReminderScheduler scheduler;
     private LunarCalendarService lunarService;
-    private LinearLayout content;
-    private ScrollView pageScroll;
+
+    private TextView headerSummary;
+    private TextView settingsButton;
+    private LinearLayout alertSlot;
+    private LinearLayout searchBar;
+    private EditText searchInput;
+    private TextView clearSearchButton;
+    private TextView sectionTitle;
+    private LinearLayout listContainer;
+    private TextView footerNote;
+    private AlertDialog settingsDialog;
+
+    private String searchQuery = "";
+    private List<PersonBirthdayStatus> cachedStatuses = new ArrayList<>();
+
     private final HomeCards.Listener homeCardsListener = new HomeCards.Listener() {
         @Override public boolean hasNotificationPermission() { return MainActivity.this.hasNotificationPermission(); }
         @Override public boolean canScheduleExact() { return scheduler.canScheduleExact(); }
@@ -77,8 +100,15 @@ public final class MainActivity extends Activity {
         @Override public void chooseBackupDestination() { MainActivity.this.chooseBackupDestination(); }
         @Override public void chooseBackupFile() { MainActivity.this.chooseBackupFile(); }
         @Override public void checkForUpdates(Button button) { MainActivity.this.checkForUpdates(button); }
-        @Override public void renderHome() { render(); }
+        @Override public void renderHome() { refreshAll(); }
         @Override public ReminderTime reminderTime() { return ReminderPreferences.get(MainActivity.this); }
+        @Override public Set<Integer> advanceDays() { return ReminderPreferences.getAdvanceDays(MainActivity.this); }
+        @Override public void updateAdvanceDays(Set<Integer> days) {
+            ReminderPreferences.setAdvanceDays(MainActivity.this, days);
+            refreshHeaderAndAlerts();
+            refreshFooter();
+            runInBackground(scheduler::rescheduleAll);
+        }
         @Override public void chooseReminderTime() { MainActivity.this.chooseReminderTime(); }
         @Override public void openAppSettings() { MainActivity.this.openAppSettings(); }
     };
@@ -87,7 +117,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window window = getWindow();
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
 
         repository = new BirthdayRepository(this);
         backupService = new BirthdayBackupService();
@@ -95,7 +126,8 @@ public final class MainActivity extends Activity {
         lunarService = new LunarCalendarService();
         NotificationHelper.createChannel(this);
         initializeUpdatesSafely();
-        render();
+        buildScaffold();
+        refreshAll();
     }
 
     private void initializeUpdatesSafely() {
@@ -104,8 +136,6 @@ public final class MainActivity extends Activity {
             UpdateManager.cleanupInstalledUpdate(this);
             UpdateScheduler.schedule(this);
         } catch (RuntimeException error) {
-            // Updating is optional: vendor-specific scheduler/download service failures
-            // must never prevent the birthday reminder UI from opening.
             Log.e("BirthdayUpdates", "Unable to initialize app updates", error);
         }
     }
@@ -114,7 +144,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (repository != null) {
-            render();
+            refreshAll();
             runInBackground(scheduler::rescheduleAll);
         }
     }
@@ -123,7 +153,8 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_NOTIFICATIONS) {
-            render();
+            refreshHeaderAndAlerts();
+            refreshSettingsDialogIfOpen();
             runInBackground(scheduler::rescheduleAll);
         }
     }
@@ -140,92 +171,279 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void render() {
-        int previousScroll = pageScroll != null ? pageScroll.getScrollY() : 0;
+    private void buildScaffold() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(getColor(R.color.window_background));
 
-        pageScroll = new ScrollView(this);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        // --- Compact Top Header ---
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Views.dp(this, 20), Views.dp(this, 22), Views.dp(this, 20), Views.dp(this, 10));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView title = Views.text(this, "双历生日提醒", 26, getColor(R.color.text_primary), Typeface.BOLD);
+        titleCol.addView(title);
+
+        headerSummary = Views.text(this, "", 12, getColor(R.color.text_secondary), Typeface.NORMAL);
+        titleCol.addView(headerSummary, Views.marginParams(this, 0, 3, 0, 0));
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        settingsButton = Views.actionButton(this, "设置");
+        settingsButton.setMinWidth(Views.dp(this, 74));
+        settingsButton.setMinHeight(Views.dp(this, 38));
+        settingsButton.setPadding(Views.dp(this, 14), Views.dp(this, 7), Views.dp(this, 14), Views.dp(this, 7));
+        settingsButton.setContentDescription("打开提醒时间、备份与更新设置");
+        settingsButton.setOnClickListener(view -> showSettingsDialog());
+        header.addView(settingsButton);
+        page.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // --- Conditional Smart Alert Slot (permissions / ready update) ---
+        alertSlot = new LinearLayout(this);
+        alertSlot.setOrientation(LinearLayout.VERTICAL);
+        alertSlot.setPadding(Views.dp(this, 20), 0, Views.dp(this, 20), Views.dp(this, 8));
+        alertSlot.setVisibility(View.GONE);
+        page.addView(alertSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // --- Search Bar ---
+        searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setBackgroundResource(R.drawable.bg_card);
+        searchBar.setPadding(Views.dp(this, 14), Views.dp(this, 4), Views.dp(this, 10), Views.dp(this, 4));
+
+        searchInput = new EditText(this);
+        searchInput.setHint("搜索姓名或备注…");
+        searchInput.setTextSize(14);
+        searchInput.setTextColor(getColor(R.color.text_primary));
+        searchInput.setHintTextColor(getColor(R.color.text_secondary));
+        searchInput.setSingleLine(true);
+        searchInput.setBackground(null);
+        searchInput.setPadding(0, Views.dp(this, 8), 0, Views.dp(this, 8));
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                searchQuery = s == null ? "" : s.toString();
+                clearSearchButton.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                renderListOnly();
+            }
+        });
+        searchBar.addView(searchInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        clearSearchButton = Views.text(this, "✕", 15, getColor(R.color.text_secondary), Typeface.BOLD);
+        clearSearchButton.setPadding(Views.dp(this, 10), Views.dp(this, 6), Views.dp(this, 8), Views.dp(this, 6));
+        clearSearchButton.setVisibility(View.GONE);
+        clearSearchButton.setOnClickListener(view -> searchInput.setText(""));
+        searchBar.addView(clearSearchButton);
+
+        LinearLayout.LayoutParams searchLp = Views.marginParams(this, 20, 2, 20, 10);
+        page.addView(searchBar, searchLp);
+
+        // --- Scrollable Birthday List ---
+        ScrollView pageScroll = new ScrollView(this);
         pageScroll.setFillViewport(true);
         pageScroll.setClipToPadding(false);
 
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(Views.dp(this, 20), Views.dp(this, 28), Views.dp(this, 20), Views.dp(this, 36));
-        pageScroll.addView(content, new ScrollView.LayoutParams(
+        LinearLayout scrollContent = new LinearLayout(this);
+        scrollContent.setOrientation(LinearLayout.VERTICAL);
+        scrollContent.setPadding(Views.dp(this, 20), Views.dp(this, 4), Views.dp(this, 20), Views.dp(this, 96));
+
+        sectionTitle = Views.text(this, "生日列表", 16, getColor(R.color.text_primary), Typeface.BOLD);
+        scrollContent.addView(sectionTitle, Views.marginParams(this, 0, 2, 0, 10));
+
+        listContainer = new LinearLayout(this);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        scrollContent.addView(listContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView eyebrow = Views.text(this, "生日管家", 13, getColor(R.color.primary), Typeface.BOLD);
-        eyebrow.setLetterSpacing(0.16f);
-        content.addView(eyebrow);
+        footerNote = Views.text(this, "", 12, getColor(R.color.text_secondary), Typeface.NORMAL);
+        footerNote.setLineSpacing(0, 1.2f);
+        scrollContent.addView(footerNote, Views.marginParams(this, 2, 8, 2, 0));
 
-        TextView title = Views.text(this, "双历生日提醒", 30, getColor(R.color.text_primary), Typeface.BOLD);
-        content.addView(title, Views.marginParams(this, 0, 4, 0, 6));
+        pageScroll.addView(scrollContent, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.addView(pageScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
-        TextView subtitle = Views.text(this, "记住一个公历生日，同时守住每年的公历与农历那一天。", 15,
-                getColor(R.color.text_secondary), Typeface.NORMAL);
-        subtitle.setLineSpacing(0, 1.18f);
-        content.addView(subtitle, Views.marginParams(this, 0, 0, 0, 20));
+        root.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        content.addView(HomeCards.permissionCard(this, homeCardsListener), Views.marginParams(this, 0, 0, 0, 18));
+        // --- Floating Add Button (FAB) ---
+        TextView fab = new TextView(this);
+        fab.setText("＋");
+        fab.setTextSize(28);
+        fab.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        fab.setTextColor(Color.WHITE);
+        fab.setGravity(Gravity.CENTER);
+        fab.setContentDescription("添加生日");
+        GradientDrawable fabBg = new GradientDrawable();
+        fabBg.setShape(GradientDrawable.OVAL);
+        fabBg.setColor(getColor(R.color.primary));
+        fab.setBackground(fabBg);
+        fab.setElevation(Views.dp(this, 6));
+        fab.setOnClickListener(view -> showAddDialog());
 
-        content.addView(HomeCards.reminderTimeCard(this, homeCardsListener), Views.marginParams(this, 0, 0, 0, 18));
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
+                Views.dp(this, 58), Views.dp(this, 58));
+        fabLp.gravity = Gravity.BOTTOM | Gravity.END;
+        fabLp.setMargins(0, 0, Views.dp(this, 20), Views.dp(this, 22));
+        root.addView(fab, fabLp);
 
-        content.addView(HomeCards.updateCard(this, homeCardsListener), Views.marginParams(this, 0, 0, 0, 18));
+        setContentView(root);
+    }
 
-        content.addView(HomeCards.backupCard(this, homeCardsListener), Views.marginParams(this, 0, 0, 0, 18));
-
-        Button addButton = new Button(this);
-        addButton.setText("＋  添加生日");
-        addButton.setTextSize(17);
-        addButton.setAllCaps(false);
-        addButton.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        addButton.setTextColor(Color.WHITE);
-        addButton.getBackground().setTint(getColor(R.color.primary));
-        addButton.setMinHeight(Views.dp(this, 54));
-        addButton.setOnClickListener(view -> showAddDialog());
-        content.addView(addButton, Views.marginParams(this, 0, 0, 0, 26));
-
+    private void refreshAll() {
         List<BirthdayPerson> people = repository.getAll();
-        List<PersonBirthdayStatus> birthdayStatuses = buildBirthdayStatuses(
-                people, System.currentTimeMillis());
-        TextView section = Views.text(this, "生日列表  ·  " + people.size(), 18,
-                getColor(R.color.text_primary), Typeface.BOLD);
-        content.addView(section, Views.marginParams(this, 0, 0, 0, 12));
+        cachedStatuses = buildBirthdayStatuses(people, System.currentTimeMillis());
+        searchBar.setVisibility(people.isEmpty() ? View.GONE : View.VISIBLE);
+        refreshHeaderAndAlerts();
+        renderListOnly();
+        refreshFooter();
+    }
 
-        if (people.isEmpty()) {
-            content.addView(buildEmptyState(), Views.marginParams(this, 0, 0, 0, 18));
-        } else {
-            for (PersonBirthdayStatus status : birthdayStatuses) {
-                content.addView(buildPersonCard(status), Views.marginParams(this, 0, 0, 0, 14));
+    private void refreshHeaderAndAlerts() {
+        ReminderTime time = ReminderPreferences.get(this);
+        Set<Integer> advanceDays = ReminderPreferences.getAdvanceDays(this);
+        headerSummary.setText("v" + BuildConfig.VERSION_NAME + "  ·  每天 "
+                + time.format() + "  ·  " + AdvanceReminderDays.formatSummary(advanceDays));
+
+        boolean needsPermission = !hasNotificationPermission() || !scheduler.canScheduleExact();
+        settingsButton.setText(needsPermission ? "设置 !" : "设置");
+        settingsButton.setTextColor(getColor(needsPermission ? R.color.warning : R.color.primary));
+
+        alertSlot.removeAllViews();
+        if (needsPermission) {
+            alertSlot.addView(HomeCards.permissionCard(this, homeCardsListener),
+                    Views.marginParams(this, 0, 0, 0, 6));
+        }
+        checkReadyUpdateBanner();
+        alertSlot.setVisibility(alertSlot.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    private void checkReadyUpdateBanner() {
+        long downloadId = UpdatePreferences.downloadId(this);
+        if (downloadId <= 0 || !UpdatePreferences.isVerified(this)) return;
+        new Thread(() -> {
+            int status = UpdateManager.downloadStatus(this, downloadId);
+            if (status != DownloadManager.STATUS_SUCCESSFUL) return;
+            String version = UpdatePreferences.downloadVersion(this);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                LinearLayout bar = new LinearLayout(this);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                bar.setGravity(Gravity.CENTER_VERTICAL);
+                bar.setPadding(Views.dp(this, 14), Views.dp(this, 10), Views.dp(this, 14), Views.dp(this, 10));
+                bar.setBackgroundResource(R.drawable.bg_permission_ok);
+                TextView msg = Views.text(this, "新版本 " + version + " 已就绪", 13,
+                        getColor(R.color.success), Typeface.BOLD);
+                bar.addView(msg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                Button install = Views.compactButton(this, "立即安装");
+                install.setOnClickListener(v -> startActivity(
+                        new Intent(this, UpdateInstallerActivity.class)
+                                .putExtra(UpdateInstallerActivity.EXTRA_DOWNLOAD_ID, downloadId)));
+                bar.addView(install);
+                alertSlot.addView(bar, Views.marginParams(this, 0, 0, 0, 6));
+                alertSlot.setVisibility(View.VISIBLE);
+            });
+        }, "birthday-home-update-check").start();
+    }
+
+    private void refreshFooter() {
+        ReminderTime reminderTime = ReminderPreferences.get(this);
+        Set<Integer> advanceDays = ReminderPreferences.getAdvanceDays(this);
+        footerNote.setText("说明：提醒时间为设备所在时区的 " + reminderTime.format()
+                + "（" + AdvanceReminderDays.formatSummary(advanceDays)
+                + "）。2 月 29 日在非闰年按 2 月 28 日提醒；农历三十遇小月按廿九提醒。");
+    }
+
+    private void renderListOnly() {
+        listContainer.removeAllViews();
+        int totalCount = cachedStatuses.size();
+        if (totalCount == 0) {
+            sectionTitle.setText("生日列表  ·  0");
+            listContainer.addView(buildEmptyState("还没有生日", "点击右下角「＋」添加姓名与公历出生日期，农历与星座会自动换算。"),
+                    Views.marginParams(this, 0, 0, 0, 14));
+            return;
+        }
+
+        List<PersonBirthdayStatus> filtered = new ArrayList<>();
+        for (PersonBirthdayStatus status : cachedStatuses) {
+            if (BirthdayInfo.matchesQuery(status.person, searchQuery)) {
+                filtered.add(status);
             }
         }
 
-        ReminderTime reminderTime = ReminderPreferences.get(this);
-        TextView note = Views.text(this, "说明：提醒时间是设备所在时区的当天 "
-                        + reminderTime.format()
-                        + "。2 月 29 日在非闰年按 2 月 28 日提醒；农历三十遇小月按廿九提醒。",
-                12, getColor(R.color.text_secondary), Typeface.NORMAL);
-        note.setLineSpacing(0, 1.2f);
-        content.addView(note, Views.marginParams(this, 2, 8, 2, 0));
+        if (searchQuery.trim().isEmpty()) {
+            sectionTitle.setText("生日列表  ·  " + totalCount);
+        } else {
+            sectionTitle.setText("搜索结果  ·  " + filtered.size() + " / " + totalCount);
+        }
 
-        setContentView(pageScroll);
+        if (filtered.isEmpty()) {
+            listContainer.addView(buildEmptyState("没有匹配的记录", "换个姓名或备注关键词试试。"),
+                    Views.marginParams(this, 0, 0, 0, 14));
+            return;
+        }
 
-        if (previousScroll > 0) {
-            pageScroll.post(() -> pageScroll.scrollTo(0, previousScroll));
+        for (PersonBirthdayStatus status : filtered) {
+            listContainer.addView(buildPersonCard(status), Views.marginParams(this, 0, 0, 0, 14));
         }
     }
 
-    private View buildEmptyState() {
+    private void showSettingsDialog() {
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            settingsDialog.dismiss();
+        }
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(Views.dp(this, 16), Views.dp(this, 12), Views.dp(this, 16), Views.dp(this, 12));
+
+        body.addView(HomeCards.reminderTimeCard(this, homeCardsListener),
+                Views.marginParams(this, 0, 0, 0, 14));
+        body.addView(HomeCards.permissionCard(this, homeCardsListener),
+                Views.marginParams(this, 0, 0, 0, 14));
+        body.addView(HomeCards.backupCard(this, homeCardsListener),
+                Views.marginParams(this, 0, 0, 0, 14));
+        body.addView(HomeCards.updateCard(this, homeCardsListener),
+                Views.marginParams(this, 0, 0, 0, 4));
+
+        scroll.addView(body, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        settingsDialog = new AlertDialog.Builder(this)
+                .setTitle("设置与备份")
+                .setView(scroll)
+                .setPositiveButton("完成", null)
+                .create();
+        settingsDialog.show();
+    }
+
+    private void refreshSettingsDialogIfOpen() {
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            showSettingsDialog();
+        }
+    }
+
+    private View buildEmptyState(String titleText, String bodyText) {
         LinearLayout empty = new LinearLayout(this);
         empty.setOrientation(LinearLayout.VERTICAL);
         empty.setGravity(Gravity.CENTER);
-        empty.setPadding(Views.dp(this,24), Views.dp(this,34), Views.dp(this,24), Views.dp(this,34));
+        empty.setPadding(Views.dp(this, 24), Views.dp(this, 34), Views.dp(this, 24), Views.dp(this, 34));
         empty.setBackgroundResource(R.drawable.bg_card);
 
-        TextView cake = Views.text(this,"🎂", 38, getColor(R.color.text_primary), Typeface.NORMAL);
+        TextView cake = Views.text(this, "🎂", 36, getColor(R.color.text_primary), Typeface.NORMAL);
         empty.addView(cake);
-        TextView title = Views.text(this,"还没有生日", 17, getColor(R.color.text_primary), Typeface.BOLD);
-        empty.addView(title, Views.marginParams(this,0, 8, 0, 4));
-        TextView body = Views.text(this,"添加一个人的姓名与公历出生日期，农历生日会自动换算。", 13,
+        TextView title = Views.text(this, titleText, 17, getColor(R.color.text_primary), Typeface.BOLD);
+        empty.addView(title, Views.marginParams(this, 0, 8, 0, 4));
+        TextView body = Views.text(this, bodyText, 13,
                 getColor(R.color.text_secondary), Typeface.NORMAL);
         body.setGravity(Gravity.CENTER);
         empty.addView(body);
@@ -282,6 +500,9 @@ public final class MainActivity extends Activity {
                     if (people.isEmpty()) {
                         Toast.makeText(this, "备份文件中没有生日记录", Toast.LENGTH_LONG).show();
                     } else {
+                        if (settingsDialog != null && settingsDialog.isShowing()) {
+                            settingsDialog.dismiss();
+                        }
                         new ImportSession(people).continueImport();
                     }
                 });
@@ -335,7 +556,8 @@ public final class MainActivity extends Activity {
             UpdateManager.download(this, update);
             UpdateNotificationHelper.showDownloading(this, update.version);
             Toast.makeText(this, "已开始下载版本 " + update.version, Toast.LENGTH_LONG).show();
-            render();
+            refreshHeaderAndAlerts();
+            refreshSettingsDialogIfOpen();
         } catch (Exception error) {
             Toast.makeText(this, "无法自动下载：" + error.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -354,10 +576,16 @@ public final class MainActivity extends Activity {
                         new LunarDate(person.lunarMonth, person.lunarDay,
                                 person.lunarLeapMonth, 1), birthdayReference);
             } catch (IllegalStateException ignored) {
-                // The solar birthday remains a reliable fallback for sorting and countdown.
+                // Solar fallback remains reliable.
             }
-            SolarDate nearest = nextLunar != null && nextLunar.compareTo(nextSolar) < 0
-                    ? nextLunar : nextSolar;
+            SolarDate nearest;
+            if (person.solarEnabled && person.lunarEnabled) {
+                nearest = nextLunar != null && nextLunar.compareTo(nextSolar) < 0 ? nextLunar : nextSolar;
+            } else if (person.lunarEnabled && nextLunar != null) {
+                nearest = nextLunar;
+            } else {
+                nearest = nextSolar;
+            }
             statuses.add(new PersonBirthdayStatus(
                     person, nextSolar, nextLunar,
                     SolarDateRules.daysUntil(nearest, nowMillis)));
@@ -368,8 +596,32 @@ public final class MainActivity extends Activity {
         return statuses;
     }
 
+    private String formatNextReminderText(PersonBirthdayStatus status, BirthdayPerson person) {
+        if (!person.enabled) {
+            return "提醒已暂停";
+        }
+        String timeLabel = "  " + ReminderPreferences.get(this).format();
+        if (person.solarEnabled && person.lunarEnabled) {
+            if (status.nextLunar == null) {
+                return "下次公历  " + status.nextSolar + timeLabel + "\n农历日期暂时无法计算";
+            } else if (status.nextSolar.equals(status.nextLunar)) {
+                return "下次提醒  " + status.nextSolar + timeLabel + "（双历同日）";
+            } else {
+                return "下次公历  " + status.nextSolar + timeLabel
+                        + "\n下次农历  " + status.nextLunar + timeLabel;
+            }
+        } else if (person.lunarEnabled) {
+            return status.nextLunar == null
+                    ? "农历日期暂时无法计算"
+                    : "下次农历  " + status.nextLunar + timeLabel + "（仅农历）";
+        } else {
+            return "下次公历  " + status.nextSolar + timeLabel + "（仅公历）";
+        }
+    }
+
     private View buildPersonCard(PersonBirthdayStatus status) {
-        BirthdayPerson person = status.person;
+        final BirthdayPerson[] holder = new BirthdayPerson[]{status.person};
+        BirthdayPerson person = holder[0];
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.bg_card);
@@ -378,15 +630,37 @@ public final class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView name = Views.text(this,person.name, 21, getColor(R.color.text_primary), Typeface.BOLD);
-        top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView name = Views.text(this, person.name, 20, getColor(R.color.text_primary), Typeface.BOLD);
+        top.addView(name, Views.wrapParams(Gravity.CENTER_VERTICAL));
+
+        int upcomingAge = BirthdayInfo.upcomingAge(person.birthYear, status.nextSolar);
+        if (upcomingAge > 0) {
+            TextView ageTag = Views.text(this, "满" + upcomingAge + "岁", 12,
+                    getColor(R.color.primary), Typeface.BOLD);
+            ageTag.setBackgroundResource(R.drawable.bg_action_button);
+            ageTag.setPadding(Views.dp(this, 8), Views.dp(this, 3), Views.dp(this, 8), Views.dp(this, 3));
+            LinearLayout.LayoutParams ageLp = Views.wrapParams(Gravity.CENTER_VERTICAL);
+            ageLp.leftMargin = Views.dp(this, 8);
+            top.addView(ageTag, ageLp);
+        }
+
+        View topSpacer = new View(this);
+        top.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1));
+
+        TextView next = Views.text(this, formatNextReminderText(status, person), 13,
+                getColor(person.enabled ? R.color.primary : R.color.text_secondary), Typeface.BOLD);
+        next.setLineSpacing(0, 1.25f);
 
         Switch enabled = new Switch(this);
         enabled.setContentDescription("启用或暂停" + person.name + "的生日提醒");
         enabled.setChecked(person.enabled);
         enabled.setOnCheckedChangeListener((button, checked) -> {
-            BirthdayPerson updated = person.withEnabled(checked);
+            BirthdayPerson updated = holder[0].withEnabled(checked);
+            holder[0] = updated;
             repository.upsert(updated);
+            // Update next-reminder label immediately in place without jarring full-page redraw
+            next.setText(formatNextReminderText(status, updated));
+            next.setTextColor(getColor(updated.enabled ? R.color.primary : R.color.text_secondary));
             runInBackground(() -> {
                 if (checked) scheduler.schedulePerson(updated);
                 else scheduler.cancelPerson(updated.id);
@@ -398,65 +672,49 @@ public final class MainActivity extends Activity {
         LunarDate birthLunar = lunarService.solarToLunar(
                 person.birthYear, person.birthMonth, person.birthDay);
         String zodiac = ZodiacSign.signName(person.birthMonth, person.birthDay);
-        String solarText = String.format(Locale.CHINA, "公历  %04d年%02d月%02d日  ·  %s",
-                person.birthYear, person.birthMonth, person.birthDay, zodiac);
+        String animal = BirthdayInfo.chineseZodiac(birthLunar.extendedYear);
+        String solarText = String.format(Locale.CHINA, "公历  %04d年%02d月%02d日  ·  %s  ·  属%s",
+                person.birthYear, person.birthMonth, person.birthDay, zodiac, animal);
         String lunarText = "农历  " + lunarService.format(birthLunar, true);
-        card.addView(Views.text(this,solarText, 14, getColor(R.color.text_secondary), Typeface.NORMAL),
-                Views.marginParams(this,0, 9, 0, 3));
-        card.addView(Views.text(this,lunarText, 14, getColor(R.color.text_secondary), Typeface.NORMAL));
+        card.addView(Views.text(this, solarText, 14, getColor(R.color.text_secondary), Typeface.NORMAL),
+                Views.marginParams(this, 0, 8, 0, 3));
+        card.addView(Views.text(this, lunarText, 14, getColor(R.color.text_secondary), Typeface.NORMAL));
 
         if (!person.note.isEmpty()) {
-            TextView note = Views.text(this,"备注  " + NoteText.preview(person.note, 10) + "  ›", 13,
+            TextView note = Views.text(this, "备注  " + NoteText.preview(person.note, 10) + "  ›", 13,
                     getColor(R.color.primary), Typeface.BOLD);
             note.setSingleLine(true);
             note.setContentDescription("查看" + person.name + "的完整备注");
-            note.setOnClickListener(view -> showNoteDialog(person));
-            card.addView(note, Views.marginParams(this,0, 9, 0, 0));
+            note.setOnClickListener(view -> showNoteDialog(holder[0]));
+            card.addView(note, Views.marginParams(this, 0, 8, 0, 0));
         }
 
         View divider = new View(this);
         divider.setBackgroundColor(getColor(R.color.divider));
         LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Views.dp(this,1));
-        dividerParams.topMargin = Views.dp(this,14);
-        dividerParams.bottomMargin = Views.dp(this,12);
+                ViewGroup.LayoutParams.MATCH_PARENT, Views.dp(this, 1));
+        dividerParams.topMargin = Views.dp(this, 12);
+        dividerParams.bottomMargin = Views.dp(this, 10);
         card.addView(divider, dividerParams);
 
-        String timeLabel = "  " + ReminderPreferences.get(this).format();
-        String nextText;
-        if (!person.enabled) {
-            nextText = "提醒已暂停";
-        } else {
-            if (status.nextLunar == null) {
-                nextText = "下次公历  " + status.nextSolar + timeLabel + "\n农历日期暂时无法计算";
-            } else if (status.nextSolar.equals(status.nextLunar)) {
-                nextText = "下次提醒  " + status.nextSolar + timeLabel + "（双历同日）";
-            } else {
-                nextText = "下次公历  " + status.nextSolar + timeLabel
-                        + "\n下次农历  " + status.nextLunar + timeLabel;
-            }
-        }
-        TextView next = Views.text(this,nextText, 13,
-                getColor(person.enabled ? R.color.primary : R.color.text_secondary), Typeface.BOLD);
-        next.setLineSpacing(0, 1.25f);
         card.addView(next);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.BOTTOM);
 
-        TextView edit = Views.actionButton(this,"修改");
-        edit.setMinWidth(Views.dp(this,76));
-        edit.setOnClickListener(view -> showPersonEditor(person));
+        TextView edit = Views.actionButton(this, "修改");
+        edit.setMinWidth(Views.dp(this, 72));
+        edit.setOnClickListener(view -> showPersonEditor(holder[0]));
         actions.addView(edit);
 
-        TextView editNote = Views.actionButton(this,"备注");
-        editNote.setMinWidth(Views.dp(this,76));
+        TextView editNote = Views.actionButton(this, "备注");
+        editNote.setMinWidth(Views.dp(this, 72));
         editNote.setContentDescription((person.note.isEmpty() ? "添加" : "修改")
                 + person.name + "的备注");
-        editNote.setOnClickListener(view -> showNoteEditor(person));
+        editNote.setOnClickListener(view -> showNoteEditor(holder[0]));
         LinearLayout.LayoutParams noteParams = Views.wrapParams(Gravity.BOTTOM);
-        noteParams.leftMargin = Views.dp(this,8);
+        noteParams.leftMargin = Views.dp(this, 8);
         actions.addView(editNote, noteParams);
 
         View actionSpacer = new View(this);
@@ -468,17 +726,19 @@ public final class MainActivity extends Activity {
         deleteColumn.setGravity(Gravity.CENTER_HORIZONTAL);
 
         String countdownText = status.daysUntil == 0
-                ? "今天生日"
-                : "距下次生日还有 " + status.daysUntil + " 天";
-        TextView countdown = Views.text(this,countdownText, 12, getColor(R.color.primary), Typeface.BOLD);
+                ? "今天生日 🎂"
+                : "还有 " + status.daysUntil + " 天";
+        TextView countdown = Views.text(this, countdownText, 12,
+                getColor(status.daysUntil == 0 ? R.color.success : R.color.primary), Typeface.BOLD);
         countdown.setGravity(Gravity.CENTER);
-        deleteColumn.addView(countdown, Views.marginParams(this,0, 0, 0, 3));
+        deleteColumn.addView(countdown, Views.marginParams(this, 0, 0, 0, 3));
 
-        TextView delete = Views.actionButton(this,"删除");
-        delete.setOnClickListener(view -> confirmDelete(person));
+        TextView delete = Views.actionButton(this, "删除");
+        delete.setMinWidth(Views.dp(this, 72));
+        delete.setOnClickListener(view -> confirmDelete(holder[0]));
         deleteColumn.addView(delete);
         actions.addView(deleteColumn);
-        card.addView(actions, Views.marginParams(this,0, 5, 0, 0));
+        card.addView(actions, Views.marginParams(this, 0, 6, 0, 0));
         return card;
     }
 
@@ -605,11 +865,13 @@ public final class MainActivity extends Activity {
                     incoming.birthYear, incoming.birthMonth, incoming.birthDay,
                     lunar.month, lunar.day, lunar.leapMonth,
                     incoming.note,
-                    incoming.enabled));
+                    incoming.enabled,
+                    incoming.solarEnabled,
+                    incoming.lunarEnabled));
         }
 
         private void finishImport() {
-            render();
+            refreshAll();
             runInBackground(scheduler::rescheduleAll);
             Toast.makeText(MainActivity.this,
                     "导入完成：已导入或更新 " + imported + " 人，跳过 " + skipped + " 人",
@@ -625,9 +887,9 @@ public final class MainActivity extends Activity {
         boolean editing = existing != null;
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(Views.dp(this,24), Views.dp(this,8), Views.dp(this,24), 0);
+        form.setPadding(Views.dp(this, 24), Views.dp(this, 8), Views.dp(this, 24), 0);
 
-        TextView nameLabel = Views.text(this,"姓名", 13, getColor(R.color.text_secondary), Typeface.BOLD);
+        TextView nameLabel = Views.text(this, "姓名", 13, getColor(R.color.text_secondary), Typeface.BOLD);
         form.addView(nameLabel);
         EditText nameInput = new EditText(this);
         nameInput.setHint("例如：妈妈");
@@ -637,8 +899,8 @@ public final class MainActivity extends Activity {
         form.addView(nameInput, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView dateLabel = Views.text(this,"公历出生日期", 13, getColor(R.color.text_secondary), Typeface.BOLD);
-        form.addView(dateLabel, Views.marginParams(this,0, 14, 0, 3));
+        TextView dateLabel = Views.text(this, "公历出生日期", 13, getColor(R.color.text_secondary), Typeface.BOLD);
+        form.addView(dateLabel, Views.marginParams(this, 0, 14, 0, 3));
 
         int[] selected = editing
                 ? new int[]{existing.birthYear, existing.birthMonth, existing.birthDay}
@@ -649,9 +911,25 @@ public final class MainActivity extends Activity {
         dateButton.setOnClickListener(view -> showDatePicker(dateButton, selected));
         form.addView(dateButton);
 
-        TextView noteLabel = Views.text(this,"备注（可选）", 13,
+        TextView calLabel = Views.text(this, "提醒历法", 13, getColor(R.color.text_secondary), Typeface.BOLD);
+        form.addView(calLabel, Views.marginParams(this, 0, 12, 0, 2));
+        LinearLayout calRow = new LinearLayout(this);
+        calRow.setOrientation(LinearLayout.HORIZONTAL);
+        CheckBox solarCheck = new CheckBox(this);
+        solarCheck.setText("公历提醒");
+        solarCheck.setChecked(!editing || existing.solarEnabled);
+        CheckBox lunarCheck = new CheckBox(this);
+        lunarCheck.setText("农历提醒");
+        lunarCheck.setChecked(!editing || existing.lunarEnabled);
+        calRow.addView(solarCheck);
+        LinearLayout.LayoutParams lunarLp = Views.wrapParams(Gravity.CENTER_VERTICAL);
+        lunarLp.leftMargin = Views.dp(this, 14);
+        calRow.addView(lunarCheck, lunarLp);
+        form.addView(calRow);
+
+        TextView noteLabel = Views.text(this, "备注（可选）", 13,
                 getColor(R.color.text_secondary), Typeface.BOLD);
-        form.addView(noteLabel, Views.marginParams(this,0, 14, 0, 3));
+        form.addView(noteLabel, Views.marginParams(this, 0, 12, 0, 3));
         EditText noteInput = new EditText(this);
         noteInput.setHint("例如：喜欢的礼物、饮食偏好或其他信息");
         noteInput.setSingleLine(true);
@@ -662,10 +940,6 @@ public final class MainActivity extends Activity {
         if (editing) noteInput.setText(existing.note);
         form.addView(noteInput, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView hint = Views.text(this,"保存后会自动得到对应农历生日，并安排两套年度提醒。", 12,
-                getColor(R.color.text_secondary), Typeface.NORMAL);
-        form.addView(hint, Views.marginParams(this,0, 8, 0, 0));
 
         ScrollView formScroll = new ScrollView(this);
         formScroll.addView(form, new ScrollView.LayoutParams(
@@ -684,6 +958,10 @@ public final class MainActivity extends Activity {
                         nameInput.setError("请输入姓名或称呼");
                         return;
                     }
+                    if (!solarCheck.isChecked() && !lunarCheck.isChecked()) {
+                        Toast.makeText(this, "公历提醒和农历提醒至少保留一项", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     if (isFutureDate(selected[0], selected[1], selected[2])) {
                         Toast.makeText(this, "出生日期不能晚于今天", Toast.LENGTH_SHORT).show();
                         return;
@@ -696,12 +974,14 @@ public final class MainActivity extends Activity {
                             selected[0], selected[1], selected[2],
                             lunarDate.month, lunarDate.day, lunarDate.leapMonth,
                             noteInput.getText().toString().trim(),
-                            !editing || existing.enabled
+                            !editing || existing.enabled,
+                            solarCheck.isChecked(),
+                            lunarCheck.isChecked()
                     );
                     repository.upsert(person);
                     runInBackground(() -> scheduler.schedulePerson(person));
                     dialog.dismiss();
-                    render();
+                    refreshAll();
                     Toast.makeText(this,
                             (editing ? "已更新，农历" : "已换算为农历")
                                     + lunarService.format(lunarDate, false),
@@ -739,7 +1019,7 @@ public final class MainActivity extends Activity {
         input.setSelection(input.length());
 
         LinearLayout inputContainer = new LinearLayout(this);
-        inputContainer.setPadding(Views.dp(this,20), Views.dp(this,8), Views.dp(this,20), 0);
+        inputContainer.setPadding(Views.dp(this, 20), Views.dp(this, 8), Views.dp(this, 20), 0);
         inputContainer.addView(input, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -751,7 +1031,7 @@ public final class MainActivity extends Activity {
                     BirthdayPerson latest = repository.findById(current.id);
                     if (latest == null) return;
                     repository.upsert(latest.withNote(input.getText().toString().trim()));
-                    render();
+                    refreshAll();
                     Toast.makeText(this, "备注已保存", Toast.LENGTH_SHORT).show();
                 })
                 .show();
@@ -760,12 +1040,12 @@ public final class MainActivity extends Activity {
     private void showDatePicker(Button dateButton, int[] selected) {
         LinearLayout pickerContent = new LinearLayout(this);
         pickerContent.setOrientation(LinearLayout.VERTICAL);
-        pickerContent.setPadding(Views.dp(this,20), Views.dp(this,8), Views.dp(this,20), 0);
+        pickerContent.setPadding(Views.dp(this, 20), Views.dp(this, 8), Views.dp(this, 20), 0);
 
-        TextView lunarPreview = Views.text(this,"", 16, getColor(R.color.primary), Typeface.BOLD);
+        TextView lunarPreview = Views.text(this, "", 16, getColor(R.color.primary), Typeface.BOLD);
         lunarPreview.setGravity(Gravity.CENTER);
         lunarPreview.setLineSpacing(0, 1.18f);
-        pickerContent.addView(lunarPreview, Views.marginParams(this,0, 0, 0, 8));
+        pickerContent.addView(lunarPreview, Views.marginParams(this, 0, 0, 0, 8));
 
         DatePicker picker = new DatePicker(this);
         Calendar minimum = Calendar.getInstance();
@@ -815,7 +1095,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("删除", (dialog, which) -> {
                     scheduler.cancelPerson(person.id);
                     repository.delete(person.id);
-                    render();
+                    refreshAll();
                 })
                 .show();
     }
@@ -852,7 +1132,8 @@ public final class MainActivity extends Activity {
         new TimePickerDialog(this, (view, hourOfDay, minute) -> {
             ReminderTime selected = new ReminderTime(hourOfDay, minute);
             ReminderPreferences.set(this, selected);
-            render();
+            refreshAll();
+            refreshSettingsDialogIfOpen();
             runInBackground(scheduler::rescheduleAll);
             Toast.makeText(this, "已改为每天 " + selected.format() + " 提醒", Toast.LENGTH_SHORT).show();
         }, current.hour, current.minute, is24Hour).show();

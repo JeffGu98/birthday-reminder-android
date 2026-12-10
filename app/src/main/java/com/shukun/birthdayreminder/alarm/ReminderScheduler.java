@@ -12,15 +12,18 @@ import com.shukun.birthdayreminder.data.ReminderPreferences;
 import com.shukun.birthdayreminder.lunar.LunarCalendarService;
 import com.shukun.birthdayreminder.lunar.LunarDate;
 import com.shukun.birthdayreminder.model.BirthdayPerson;
+import com.shukun.birthdayreminder.util.AdvanceReminderDays;
 import com.shukun.birthdayreminder.util.ReminderTime;
 import com.shukun.birthdayreminder.util.SolarDate;
 import com.shukun.birthdayreminder.util.SolarDateRules;
 
 import java.util.List;
+import java.util.Set;
 
 public final class ReminderScheduler {
     public static final String EXTRA_PERSON_ID = "person_id";
     public static final String EXTRA_KIND = "kind";
+    public static final String EXTRA_DAYS_BEFORE = "days_before";
     public static final String KIND_SOLAR = "solar";
     public static final String KIND_LUNAR = "lunar";
     public static final String KIND_BOTH = "both";
@@ -54,41 +57,55 @@ public final class ReminderScheduler {
         if (!person.enabled) return;
 
         ReminderTime reminderTime = ReminderPreferences.get(context);
+        Set<Integer> advanceDays = ReminderPreferences.getAdvanceDays(context);
+        List<Integer> offsets = AdvanceReminderDays.activeOffsets(advanceDays);
         long now = System.currentTimeMillis();
-        SolarDate solarDate = SolarDateRules.nextBirthday(
-                person.birthMonth, person.birthDay, now, reminderTime.hour, reminderTime.minute);
-        SolarDate lunarDate = null;
-        try {
-            LunarDate lunarBirthday = new LunarDate(
-                    person.lunarMonth, person.lunarDay, person.lunarLeapMonth, 1);
-            lunarDate = lunarService.nextLunarBirthday(
-                    lunarBirthday, now, reminderTime.hour, reminderTime.minute);
-        } catch (IllegalStateException error) {
-            // Unresolvable lunar data falls back to a solar-only reminder.
-        }
 
-        if (lunarDate == null) {
-            schedule(person.id, KIND_SOLAR, solarDate.atLocalTimeMillis(
-                    reminderTime.hour, reminderTime.minute));
-        } else if (solarDate.equals(lunarDate)) {
-            schedule(person.id, KIND_BOTH, solarDate.atLocalTimeMillis(
-                    reminderTime.hour, reminderTime.minute));
-        } else {
-            schedule(person.id, KIND_SOLAR, solarDate.atLocalTimeMillis(
-                    reminderTime.hour, reminderTime.minute));
-            schedule(person.id, KIND_LUNAR, lunarDate.atLocalTimeMillis(
-                    reminderTime.hour, reminderTime.minute));
+        for (int daysBefore : offsets) {
+            SolarDate solarDate = person.solarEnabled
+                    ? SolarDateRules.nextBirthdayForAdvance(
+                    person.birthMonth, person.birthDay, now, daysBefore,
+                    reminderTime.hour, reminderTime.minute)
+                    : null;
+            SolarDate lunarDate = null;
+            if (person.lunarEnabled) {
+                try {
+                    LunarDate lunarBirthday = new LunarDate(
+                            person.lunarMonth, person.lunarDay, person.lunarLeapMonth, 1);
+                    lunarDate = lunarService.nextLunarBirthdayForAdvance(
+                            lunarBirthday, now, daysBefore, reminderTime.hour, reminderTime.minute);
+                } catch (IllegalStateException error) {
+                    // Unresolvable lunar data falls back to solar-only if enabled.
+                }
+            }
+
+            if (solarDate != null && lunarDate != null && solarDate.equals(lunarDate)) {
+                schedule(person.id, KIND_BOTH, daysBefore,
+                        AdvanceReminderDays.triggerAtMillis(solarDate, daysBefore, reminderTime));
+            } else {
+                if (solarDate != null) {
+                    schedule(person.id, KIND_SOLAR, daysBefore,
+                            AdvanceReminderDays.triggerAtMillis(solarDate, daysBefore, reminderTime));
+                }
+                if (lunarDate != null) {
+                    schedule(person.id, KIND_LUNAR, daysBefore,
+                            AdvanceReminderDays.triggerAtMillis(lunarDate, daysBefore, reminderTime));
+                }
+            }
         }
     }
 
     public void cancelPerson(String personId) {
-        cancel(personId, KIND_SOLAR);
-        cancel(personId, KIND_LUNAR);
-        cancel(personId, KIND_BOTH);
+        for (int daysBefore : AdvanceReminderDays.ALL_OFFSETS) {
+            cancel(personId, KIND_SOLAR, daysBefore);
+            cancel(personId, KIND_LUNAR, daysBefore);
+            cancel(personId, KIND_BOTH, daysBefore);
+        }
     }
 
-    private void schedule(String personId, String kind, long triggerAtMillis) {
-        PendingIntent pendingIntent = pendingIntent(personId, kind, PendingIntent.FLAG_UPDATE_CURRENT);
+    private void schedule(String personId, String kind, int daysBefore, long triggerAtMillis) {
+        PendingIntent pendingIntent = pendingIntent(
+                personId, kind, daysBefore, PendingIntent.FLAG_UPDATE_CURRENT);
         if (canScheduleExact()) {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
         } else {
@@ -97,22 +114,27 @@ public final class ReminderScheduler {
         }
     }
 
-    private void cancel(String personId, String kind) {
-        PendingIntent pendingIntent = pendingIntent(personId, kind, PendingIntent.FLAG_NO_CREATE);
+    private void cancel(String personId, String kind, int daysBefore) {
+        PendingIntent pendingIntent = pendingIntent(
+                personId, kind, daysBefore, PendingIntent.FLAG_NO_CREATE);
         if (pendingIntent != null) {
             alarmManager.cancel(pendingIntent);
             pendingIntent.cancel();
         }
     }
 
-    private PendingIntent pendingIntent(String personId, String kind, int lookupFlag) {
+    private PendingIntent pendingIntent(String personId, String kind, int daysBefore, int lookupFlag) {
         Intent intent = new Intent(context, ReminderReceiver.class);
         intent.setAction("com.shukun.birthdayreminder.REMIND");
-        intent.setData(Uri.parse("birthday://reminder/" + personId + "/" + kind));
+        String uriText = daysBefore == 0
+                ? "birthday://reminder/" + personId + "/" + kind
+                : "birthday://reminder/" + personId + "/" + kind + "/adv" + daysBefore;
+        intent.setData(Uri.parse(uriText));
         intent.putExtra(EXTRA_PERSON_ID, personId);
         intent.putExtra(EXTRA_KIND, kind);
+        intent.putExtra(EXTRA_DAYS_BEFORE, daysBefore);
         int flags = lookupFlag | PendingIntent.FLAG_IMMUTABLE;
-        int requestCode = (personId + ':' + kind).hashCode() & 0x7fffffff;
+        int requestCode = (personId + ':' + kind + ':' + daysBefore).hashCode() & 0x7fffffff;
         return PendingIntent.getBroadcast(context, requestCode, intent, flags);
     }
 }
